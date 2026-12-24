@@ -6,12 +6,7 @@ import torch
 from sklearn.preprocessing import StandardScaler
 from torch.utils.data import Dataset, DataLoader
 
-
-
 # 平衡得到的结果为6：1：3
-
-
-
 
 class NetworkTrafficDataset(Dataset):
     """CICIDS2017 网络流量数据集"""

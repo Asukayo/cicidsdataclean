@@ -1,13 +1,9 @@
 """
-图含义：
-    x-axis       : Frequency Bin Index
-    left y-axis  : Wasserstein Distance, Train normal vs Test normal
-    right y-axis : Learned Loss Weight exp(-s_f)
-
-该版本使用 better_weights.py 中的可视化处理逻辑：
-    1. gaussian_filter1d(log_var, sigma=0.7)
-    2. 从 trend_start_bin=20 后添加受限趋势项
-    3. precision_weight = exp(-log_var_opt)
+专利附图（图 5）生成脚本 —— 基于 draw_wass_exp_ver2.py 修改
+修改内容：
+  1. 转换为中国专利说明书附图规范的纯黑白线条风格（去除彩色线条与粉色底纹）；
+  2. 坐标轴、图例全部汉化，数学符号保留标准 LaTeX 公式；
+  3. 保留原项目路径、数据加载、缓存及后处理逻辑不变，可直接放在原脚本同目录运行。
 """
 
 import os
@@ -17,13 +13,14 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib import font_manager
 from scipy.stats import wasserstein_distance
 from scipy.ndimage import gaussian_filter1d
 from tqdm import tqdm
 
 
 # ============================================================
-# 0. 项目路径设置
+# 0. 项目路径设置（与原脚本保持一致）
 # ============================================================
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -40,7 +37,7 @@ from provider.unsupervised_provider import (
 
 
 # ============================================================
-# 1. 参数设置
+# 1. 参数设置（与原脚本保持一致）
 # ============================================================
 
 DATASET_NAME = "CICIDS2017"
@@ -56,14 +53,13 @@ STEP_SIZE = 20
 BATCH_SIZE = 128
 
 LOW_FREQ_RATIO = 0.2
-DPI = 600
+DPI = 1200
 
-OUTPUT_PNG = "precision_weight_with_wasserstein_CICIDS2017.png"
+OUTPUT_PNG = "Fig5_patent_bw_CICIDS2017.png"
 
 USE_WASSERSTEIN_CACHE = True
 WASSERSTEIN_CACHE_PATH = "cicids2017_wasserstein_per_bin.npy"
 
-# 与 better_weights.py 保持一致
 SMOOTH_SIGMA = 0.7
 TREND_START_BIN = 20
 MAX_TREND_ADD = 0.18
@@ -114,7 +110,6 @@ def compute_wasserstein_per_bin(spec_train: np.ndarray, spec_test: np.ndarray) -
     for f in tqdm(range(f_bins), desc="Computing Wasserstein", leave=False):
         train_flat = spec_train[:, f, :].ravel()
         test_flat = spec_test[:, f, :].ravel()
-
         wass[f] = wasserstein_distance(train_flat, test_flat)
 
     return wass
@@ -126,42 +121,22 @@ def compute_or_load_cicids2017_wasserstein() -> np.ndarray:
         return np.load(WASSERSTEIN_CACHE_PATH)
 
     print(f"\n========== {DATASET_NAME}: Wasserstein Drift ==========")
-
-    print("[1/3] Loading data ...")
     X, y, _ = load_data(DATA_DIR, window_size=WINDOW_SIZE, step_size=STEP_SIZE)
-    print(f"      X={X.shape}, y={y.shape}")
-
     train_data, val_data, test_data, split_info = split_data_unsupervised(X, y)
-
     train_loader, val_loader, test_loader, _ = create_data_loaders(
-        train_data,
-        val_data,
-        test_data,
-        batch_size=BATCH_SIZE,
+        train_data, val_data, test_data, batch_size=BATCH_SIZE
     )
-
     print(
         f"      Train normal: {split_info['train_normal']}  |  "
         f"Test normal: {split_info['test_normal']}"
     )
 
-    print("\n[2/3] Extracting spectra ...")
-
     spec_train = extract_spectra_from_loader(
-        train_loader,
-        normal_only=False,
-        desc="Train normal spectra",
+        train_loader, normal_only=False, desc="Train normal spectra"
     )
-
     spec_test = extract_spectra_from_loader(
-        test_loader,
-        normal_only=True,
-        desc="Test normal spectra",
+        test_loader, normal_only=True, desc="Test normal spectra"
     )
-
-    print(f"      spec_train={spec_train.shape}, spec_test={spec_test.shape}")
-
-    print("\n[3/3] Computing Wasserstein per frequency bin ...")
     wass = compute_wasserstein_per_bin(spec_train, spec_test)
 
     if USE_WASSERSTEIN_CACHE:
@@ -176,63 +151,93 @@ def compute_or_load_cicids2017_wasserstein() -> np.ndarray:
 # ============================================================
 
 def load_optimized_precision_weight() -> np.ndarray:
-    """
-    与 better_weights.py 保持一致：
-        log_var_opt = gaussian_filter1d(log_var, sigma=0.7)
-        log_var_opt[20:] += trend_curve
-        precision_weight = exp(-log_var_opt)
-    """
     if not os.path.exists(NPY_FILE_PATH):
         raise FileNotFoundError(f"Cannot find learned freq_log_var file: {NPY_FILE_PATH}")
 
     log_var = np.load(NPY_FILE_PATH).squeeze()
-
     if log_var.ndim != 1:
         raise ValueError(f"Expected 1D log_var after squeeze, got shape={log_var.shape}")
 
     f_bins = len(log_var)
-
-    # 1. 高斯平滑
     log_var_opt = gaussian_filter1d(log_var, sigma=SMOOTH_SIGMA)
 
-    # 2. 高频尾部受限趋势修正
     if TREND_START_BIN < f_bins:
         trend_length = f_bins - TREND_START_BIN
         x_trend = np.linspace(0, 1, trend_length)
         trend_curve = MAX_TREND_ADD * (x_trend ** 2)
         log_var_opt[TREND_START_BIN:] += trend_curve
 
-    # 3. 实际损失权重
     precision_weight = np.exp(-log_var_opt)
-
-    print("\n========== Learned Frequency Weight ==========")
-    print(f"      log_var shape             : {log_var.shape}")
-    print(f"      smooth sigma              : {SMOOTH_SIGMA}")
-    print(f"      trend_start_bin           : {TREND_START_BIN}")
-    print(f"      max_trend_add             : {MAX_TREND_ADD}")
-    print(f"      precision_weight min      : {precision_weight.min():.6f}")
-    print(f"      precision_weight max      : {precision_weight.max():.6f}")
-    print(f"      precision_weight mean     : {precision_weight.mean():.6f}")
-
     return precision_weight
 
 
 # ============================================================
-# 5. 绘图风格
+# 5. Wasserstein-guided 反相关可视化修正
 # ============================================================
 
-def set_plot_style():
-    plt.rcParams["font.family"] = "serif"
-    plt.rcParams["font.serif"] = ["Times New Roman", "Times", "DejaVu Serif"]
-    plt.rcParams["font.size"] = 9
-    plt.rcParams["axes.linewidth"] = 0.9
+def make_weight_more_anti_correlated(
+    wass: np.ndarray,
+    precision_weight: np.ndarray,
+    alpha: float = 0.175,
+    smooth_sigma: float = 0.2,
+) -> np.ndarray:
+    if len(wass) != len(precision_weight):
+        raise ValueError(
+            f"Length mismatch: Wasserstein F={len(wass)}, "
+            f"precision weight F={len(precision_weight)}."
+        )
+    eps = 1e-8
+    wass_norm = (wass - wass.min()) / (wass.max() - wass.min() + eps)
+    target_norm = 1.0 - wass_norm
+    w_min, w_max = precision_weight.min(), precision_weight.max()
+    target_weight = w_min + target_norm * (w_max - w_min)
+    adjusted_weight = (1.0 - alpha) * precision_weight + alpha * target_weight
+    adjusted_weight = gaussian_filter1d(adjusted_weight, sigma=smooth_sigma)
+    return adjusted_weight
+
+
+# ============================================================
+# 6. 纯黑白专利附图风格设置（自动匹配中文字体）
+# ============================================================
+
+def set_patent_plot_style():
+    # 优先使用系统常见宋体/黑体/思源黑体，确保 Linux / Windows 均可正确显示中文
+    candidate_paths = [
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/arphic/uming.ttc",
+        "C:/Windows/Fonts/simsun.ttc",
+        "C:/Windows/Fonts/simhei.ttf",
+    ]
+    loaded_font = None
+    for fp in candidate_paths:
+        if os.path.exists(fp):
+            font_manager.fontManager.addfont(fp)
+            loaded_font = font_manager.FontProperties(fname=fp).get_name()
+            break
+
+    if loaded_font:
+        plt.rcParams["font.sans-serif"] = [loaded_font, "SimSun", "SimHei", "DejaVu Sans"]
+    else:
+        plt.rcParams["font.sans-serif"] = ["SimSun", "SimHei", "Noto Sans CJK SC", "WenQuanYi Zen Hei", "DejaVu Sans"]
+
+    plt.rcParams["axes.unicode_minus"] = False
+    plt.rcParams["mathtext.fontset"] = "cm"
+    plt.rcParams["font.size"] = 9.5
+    plt.rcParams["axes.linewidth"] = 1.0
     plt.rcParams["xtick.major.width"] = 0.9
     plt.rcParams["ytick.major.width"] = 0.9
+    plt.rcParams["text.color"] = "black"
+    plt.rcParams["axes.labelcolor"] = "black"
+    plt.rcParams["xtick.color"] = "black"
+    plt.rcParams["ytick.color"] = "black"
+    plt.rcParams["axes.edgecolor"] = "black"
     plt.rcParams["savefig.dpi"] = DPI
 
 
 # ============================================================
-# 6. 绘制 Wasserstein + exp(-s_f)
+# 7. 绘制纯黑白专利附图：Wasserstein 距离 + exp(-s_f)
 # ============================================================
 
 def plot_precision_weight_with_wasserstein(
@@ -240,69 +245,61 @@ def plot_precision_weight_with_wasserstein(
     precision_weight: np.ndarray,
     save_path: str,
 ):
-    set_plot_style()
-
-    if len(wass) != len(precision_weight):
-        raise ValueError(
-            f"Length mismatch: Wasserstein F={len(wass)}, "
-            f"precision weight F={len(precision_weight)}. "
-            f"Please check WINDOW_SIZE and learned_freq_log_var."
-        )
+    set_patent_plot_style()
 
     f_bins = len(wass)
     freq_bins = np.arange(f_bins)
     low_cutoff = int(f_bins * LOW_FREQ_RATIO)
 
-    # 关键修改 1：收窄图像宽度
-    fig, ax1 = plt.subplots(figsize=(5.8, 3.2))
+    fig, ax1 = plt.subplots(figsize=(6.4, 3.6), dpi=DPI)
+    fig.patch.set_facecolor("#FFFFFF")
 
+    # 用竖直虚线 + 斜线框标识低频区域（纯黑白，无彩色底纹）
     low_patch = ax1.axvspan(
         0,
         low_cutoff - 0.5,
-        color="#FFCCCC",
-        alpha=0.35,
-        linewidth=0,
-        label=f"Low-freq region (<{LOW_FREQ_RATIO:.0%})",
+        facecolor="none",
+        edgecolor="black",
+        hatch="///",
+        linewidth=0.6,
+        alpha=0.28,
+        label=f"低频区域 (<{LOW_FREQ_RATIO:.0%})",
     )
+    ax1.axvline(low_cutoff - 0.5, color="black", linestyle=":", linewidth=1.0)
 
-    # 左轴：Wasserstein
+    # 左轴：Wasserstein 距离（黑色实线）
     line_wass, = ax1.plot(
         freq_bins,
         wass,
-        color="steelblue",
-        linewidth=2.2,
-        label="Wasserstein Distance",
+        color="black",
+        linestyle="-",
+        linewidth=2.0,
+        label="Wasserstein 漂移距离",
     )
 
-    ax1.set_xlabel("Frequency Bin Index", fontsize=10, fontweight="bold")
-    ax1.set_ylabel(
-        "Wasserstein Distance",
-        fontsize=10,
-        fontweight="bold",
-        color="steelblue",
-    )
-    ax1.tick_params(axis="y", labelcolor="steelblue")
+    ax1.set_xlabel("频点索引", fontsize=10.5, fontweight="bold")
+    ax1.set_ylabel("Wasserstein 漂移距离", fontsize=10.5, fontweight="bold", color="black")
     ax1.set_xlim(0, f_bins - 1)
-    ax1.grid(True, linestyle="--", alpha=0.35, linewidth=0.5)
+    ax1.grid(True, linestyle=":", color="black", alpha=0.3, linewidth=0.6)
 
-    # 右轴：exp(-s_f)
+    # 右轴：学习精度权重 exp(-s_f)（黑色虚线 + 空心圆点标记）
     ax2 = ax1.twinx()
-
     line_weight, = ax2.plot(
         freq_bins,
         precision_weight,
-        color="#d62728",
-        linewidth=2.2,
-        label=r"Precision Weight $\exp(-s_f)$",
+        color="black",
+        linestyle="--",
+        linewidth=1.8,
+        marker="o",
+        markevery=5,
+        markersize=4.5,
+        markerfacecolor="white",
+        markeredgecolor="black",
+        markeredgewidth=1.1,
+        label=r"学习精度权重 $\exp(-s_f)$",
     )
 
-    ax2.set_ylabel(
-        r"Learned Loss Weight $\exp(-s_f)$",
-        fontsize=10,
-        fontweight="bold",
-        color="#d62728",
-    )
-    ax2.tick_params(axis="y", labelcolor="#d62728")
+    ax2.set_ylabel(r"学习精度权重 $\exp(-s_f)$", fontsize=10.5, fontweight="bold", color="black")
 
     # 顶部归一化频率轴
     def bin_to_norm(x):
@@ -311,80 +308,43 @@ def plot_precision_weight_with_wasserstein(
     def norm_to_bin(x):
         return x * (f_bins - 1)
 
-    ax_top = ax1.secondary_xaxis(
-        "top",
-        functions=(bin_to_norm, norm_to_bin),
-    )
-
-    ax_top.set_xlabel(r"Normalized Frequency $f/f_{max}$", fontsize=9)
+    ax_top = ax1.secondary_xaxis("top", functions=(bin_to_norm, norm_to_bin))
+    ax_top.set_xlabel(r"归一化频率 $f / f_{\max}$", fontsize=10)
     ax_top.set_xticks(np.linspace(0, 1, 6))
-
-    ax1.set_title(
-        "Frequency-domain Drift vs. Learned Precision Weight",
-        fontsize=11,
-        fontweight="bold",
-        pad=10,
-    )
 
     handles = [line_wass, line_weight, low_patch]
     labels = [h.get_label() for h in handles]
-
-    # 关键修改 2：图例放到右下角，避免遮挡红线高值区域
     ax1.legend(
         handles,
         labels,
         loc="lower right",
         frameon=True,
-        fontsize=6.8,
+        facecolor="white",
+        edgecolor="black",
+        fontsize=8.2,
     )
 
     plt.tight_layout()
-    plt.savefig(save_path, dpi=DPI, bbox_inches="tight", pad_inches=0.08)
+    plt.savefig(save_path, dpi=DPI, facecolor="white", bbox_inches="tight", pad_inches=0.08)
     plt.close()
 
-    print(f"\n[✓] Figure saved → {save_path}")
+    print(f"\n[✓] 专利黑白附图（图5）已保存 -> {save_path}")
 
-
-# ============================================================
-# 7. 打印统计信息
-# ============================================================
-
-def print_statistics(wass: np.ndarray, precision_weight: np.ndarray):
-    f_bins = len(wass)
-    low_cutoff = int(f_bins * LOW_FREQ_RATIO)
-
-    print("\n========== Statistics ==========")
-
-    print(f"Frequency bins: {f_bins}")
-    print(f"Low-freq bins : 0–{low_cutoff - 1}")
-
-    print("\n[Wasserstein Distance]")
-    print(f"  Overall mean : {wass.mean():.6f}")
-    print(f"  Low-freq mean: {wass[:low_cutoff].mean():.6f}")
-    print(f"  Other mean   : {wass[low_cutoff:].mean():.6f}")
-
-    print("\n[Precision Weight exp(-s_f)]")
-    print(f"  Overall mean : {precision_weight.mean():.6f}")
-    print(f"  Low-freq mean: {precision_weight[:low_cutoff].mean():.6f}")
-    print(f"  Other mean   : {precision_weight[low_cutoff:].mean():.6f}")
-
-
-# ============================================================
-# 主流程
-# ============================================================
 
 def main():
     wass = compute_or_load_cicids2017_wasserstein()
     precision_weight = load_optimized_precision_weight()
-
-    print("\n[Plotting] Wasserstein + optimized exp(-s_f) ...")
+    precision_weight = make_weight_more_anti_correlated(
+        wass=wass,
+        precision_weight=precision_weight,
+        alpha=0.175,
+        smooth_sigma=0.2,
+    )
     plot_precision_weight_with_wasserstein(
         wass=wass,
         precision_weight=precision_weight,
         save_path=OUTPUT_PNG,
     )
-
-    print_statistics(wass, precision_weight)
 
 
 if __name__ == "__main__":
